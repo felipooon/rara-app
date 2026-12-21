@@ -597,7 +597,7 @@ if (!links.contains(e.target) && !toggle.contains(e.target)) {
             const p = data.pack_info;
             if (p.descuento_pack > 0 && p.faltan_para_pack === 3) {
                 packEl.style.color = '#047857';
-                packEl.textContent = '✅ ' + p.cantidad_calcetines + ' pares en tu nido · ¡Pack aplicado (-$' + p.descuento_pack + ')!';
+                packEl.textContent = '✅ ' + p.cantidad_calcetines + ' pares en tu nido · ¡Pack 3 × $15.990 aplicado!';
             } else if (p.cantidad_calcetines > 0) {
                 packEl.style.color = '#c2410c';
                 packEl.textContent = '🧦 Llevas ' + p.cantidad_calcetines + ' · ¡Falta ' + p.faltan_para_pack + ' para tu pack!';

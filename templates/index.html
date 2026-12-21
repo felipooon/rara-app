@@ -817,8 +817,7 @@
   }
 </script>
 
-{% now "Y-m-d" as hoy %}
-{% if hoy < "2026-12-20" %} <!-- Modal Promocional: VIII Metri Sustentable -->
+<!-- Modal Promocional: Pack 3 Calcetines por $15.990 -->
   <div id="promo-feria-modal" class="promo-modal-overlay" role="dialog" aria-modal="true"
     aria-labelledby="promo-feria-title" style="display: none;">
     <div class="promo-modal-card">
@@ -826,26 +825,29 @@
         <i class="fa-solid fa-xmark"></i>
       </button>
 
-      <div class="promo-modal-img-wrap">
-        <img src="{% static 'img/metri_sustentable_2026.jpg' %}"
-          alt="VIII Metri Sustentable - Sábado 19 de diciembre" class="promo-modal-img">
+      <div class="promo-modal-img-wrap" style="background: linear-gradient(135deg, #fff7ed 0%, #ffedd5 100%); padding: 32px 20px; border-bottom: 1px solid #fed7aa; flex-direction: column; align-items: center; gap: 8px;">
+        <div style="font-size: 3.6rem; line-height: 1; background: #ffffff; width: 82px; height: 82px; border-radius: 22px; display: flex; align-items: center; justify-content: center; box-shadow: 0 8px 22px rgba(234, 88, 12, 0.16); border: 1.5px solid #fed7aa;">
+          🧦
+        </div>
+        <span style="font-family: 'Outfit', sans-serif; font-size: 1.55rem; font-weight: 800; color: #ea580c; margin-top: 6px;">
+          3 Calcetines × $15.990
+        </span>
       </div>
 
       <div class="promo-modal-body">
-        <span class="promo-modal-badge">🌿 Sábado 19 de dic · 11:00 - 20:00 hrs</span>
+        <span class="promo-modal-badge" style="background: #fff7ed; color: #ea580c; border: 1px solid #fdba74;">🧦 Promoción Pack</span>
         <h3 id="promo-feria-title" class="promo-modal-title">
-          ¡Estaremos presentes en VIII Metri Sustentable!
+          ¡Arma tu Pack de 3 Calcetines por $15.990!
         </h3>
         <p class="promo-modal-text">
-          Acompáñanos este sábado <strong>19 de diciembre</strong> en <strong>Camping Rocas Vivas</strong> (km 30
-          Carretera Austral), evento organizado por <strong>Montemar</strong>. Habrá feria de artesanía, talleres,
-          música en vivo y observación de fauna marina (entrada $1.000).
+          Elige y combina <strong>3 diseños favoritos</strong> de aves y fauna chilena (iguales o distintos) y llévalos por
+          <strong>$15.990</strong>. Se aplica automáticamente al agregarlos a tu nido.
         </p>
         <div class="promo-modal-actions">
           <a id="promo-feria-link"
-            href="https://www.instagram.com/p/DfqKvwuNcPj/?hl=es"
-            target="_blank" rel="noopener noreferrer" class="promo-modal-btn">
-            <i class="fa-brands fa-instagram"></i> Ver información en Instagram
+            href="{% url 'categoria' 'calcetines' %}"
+            class="promo-modal-btn" style="background: linear-gradient(135deg, #f97316, #ea580c); box-shadow: 0 6px 16px rgba(234, 88, 12, 0.3);">
+            <i class="fa-solid fa-socks"></i> Ver Calcetines y Armar Pack →
           </a>
           <button type="button" id="promo-feria-dismiss" class="promo-modal-btn-secondary">
             Cerrar
@@ -1014,9 +1016,7 @@
       const dismissBtn = document.getElementById('promo-feria-dismiss');
       if (!modal) return;
 
-      if (new Date() >= new Date('2026-12-20T00:00:00-03:00')) return;
-
-      const storageKey = 'promo_metri_sustentable_2026_cerrado';
+      const storageKey = 'promo_pack_calcetines_2026_cerrado';
       if (!sessionStorage.getItem(storageKey)) {
         modal.style.display = 'flex';
       }
@@ -1042,6 +1042,5 @@
       });
     });
   </script>
-{% endif %}
 
   {% endblock %}

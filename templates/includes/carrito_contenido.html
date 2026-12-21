@@ -71,8 +71,8 @@
     {% with pack=carrito.info_pack_calcetines %}
         {% if pack.descuento_pack > 0 %}
             <div style="display: flex; justify-content: space-between; align-items: center; background: #ecfdf5; border: 1px solid #a7f3d0; color: #047857; padding: 7px 11px; border-radius: 10px; font-size: 0.85rem; font-weight: 700; margin-bottom: 10px;">
-                <span>🧦 Pack Calcetines ({{ pack.packs_completos }}x3):</span>
-                <span>-${{ pack.descuento_pack }}</span>
+                <span>🧦 Pack Calcetines ({{ pack.packs_completos }}×3):</span>
+                <span>✅ 3 × $15.990</span>
             </div>
         {% elif pack.cantidad_calcetines > 0 and pack.faltan_para_pack < pack.cantidad_pack %}
             <a href="{% url 'categoria' 'calcetines' %}" style="display: block; text-decoration: none; background: #fff7ed; border: 1px dashed #fdba74; color: #c2410c; padding: 7px 10px; border-radius: 10px; font-size: 0.8rem; font-weight: 700; text-align: center; margin-bottom: 10px;">
