@@ -112,9 +112,12 @@ DATABASES = {
 if os.environ.get('DATABASE_URL'):
     db_url = os.environ.get('DATABASE_URL')
     is_sqlite = db_url.startswith('sqlite')
+    # En Neon con -pooler (PgBouncer), conn_max_age=0 permite liberar el backend al instante
+    # para que Neon suspenda el compute tras 5 min de inactividad (scale-to-zero real).
+    default_conn_max_age = 0 if is_sqlite else int(os.environ.get('DB_CONN_MAX_AGE', '0'))
     db_config = dj_database_url.config(
         default=db_url,
-        conn_max_age=0 if is_sqlite else 600,
+        conn_max_age=default_conn_max_age,
         conn_health_checks=not is_sqlite,
         ssl_require=not is_sqlite
     )
@@ -134,6 +137,20 @@ else:
     }
 
 
+
+# Caché en memoria RAM y sesiones respaldadas en caché para evitar SELECTs por petición en Neon
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'LOCATION': 'rara-tienda-neon-saver',
+        'TIMEOUT': 1800,
+        'OPTIONS': {
+            'MAX_ENTRIES': 2500,
+        },
+    }
+}
+SESSION_ENGINE = 'django.contrib.sessions.backends.cached_db'
+SESSION_SAVE_EVERY_REQUEST = False
 
 LOGIN_URL = '/login/'
 LOGIN_REDIRECT_URL = '/panel/'

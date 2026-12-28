@@ -1,14 +1,26 @@
-from django.shortcuts import render, get_object_or_404, redirect
-from django.views.decorators.http import require_GET
-from django.http import JsonResponse
-from django.core.paginator import Paginator
-from django.contrib import messages
-from django.db import models
-from django.utils.html import strip_tags
+import random
 import unicodedata
 
-from ..models import Categoria, Producto, BlogPost, ResenaProducto, Pedido, MetricaProducto
+from django.contrib import messages
+from django.core.paginator import Paginator
+from django.db import models
+from django.http import JsonResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
+from django.utils.html import strip_tags
+from django.views.decorators.http import require_GET
+
 from ..forms import ResenaForm
+from ..models import BlogPost, Categoria, Pedido, Producto, ResenaProducto
+from ..neon_cache import (
+    get_blog_publicados_cached,
+    get_catalogo_disponible_cached,
+    get_categorias_all_cached,
+    get_categorias_nav_cached,
+    get_home_extras_cached,
+    is_crawler_user_agent,
+    record_product_view_buffered,
+)
 
 
 def aplicar_ordenamiento(queryset, orden):
@@ -31,22 +43,43 @@ def aplicar_ordenamiento(queryset, orden):
     return queryset
 
 
+def _ordenar_productos_en_memoria(productos_list, orden):
+    productos = list(productos_list)
+    if orden == 'precio_asc':
+        return sorted(productos, key=lambda p: p.precio_actual)
+    if orden == 'precio_desc':
+        return sorted(productos, key=lambda p: p.precio_actual, reverse=True)
+    if orden == 'nombre':
+        return sorted(productos, key=lambda p: (p.nombre or '').lower())
+    if orden == 'recientes':
+        return sorted(productos, key=lambda p: p.id, reverse=True)
+    return productos
+
+
+def _registrar_vista_producto_si_humano(request, producto_id: int):
+    if request.method != 'GET':
+        return
+    ua = request.META.get('HTTP_USER_AGENT', '')
+    if is_crawler_user_agent(ua):
+        return
+    record_product_view_buffered(producto_id, timezone.localdate())
+
+
 def index(request):
-    categorias = Categoria.objects.filter(producto__disponible=True).distinct()
+    categorias = get_categorias_nav_cached()
     orden = request.GET.get('orden', '')
-    productos = Producto.objects.filter(disponible=True)
-    productos = aplicar_ordenamiento(productos, orden)
-    productos_destacados = Producto.objects.filter(disponible=True).order_by('?')[:8]
-    resenas = ResenaProducto.objects.filter(aprobado=True).select_related('producto')[:8]
-    ultimas_entradas_blog = BlogPost.objects.filter(publicado=True).order_by('-fecha_creacion')[:3]
+    catalogo = get_catalogo_disponible_cached()
+    productos = _ordenar_productos_en_memoria(catalogo, orden)
+    productos_destacados = random.sample(catalogo, min(8, len(catalogo))) if catalogo else []
+    extras = get_home_extras_cached()
 
     return render(request, "index.html", {
         "categorias": categorias,
         "productos": productos,
         "productos_destacados": productos_destacados,
-        "resenas": resenas,
-        "ultimas_entradas_blog": ultimas_entradas_blog,
-        "orden_actual": orden
+        "resenas": extras["resenas"],
+        "ultimas_entradas_blog": extras["ultimas_entradas_blog"],
+        "orden_actual": orden,
     })
 
 
@@ -55,20 +88,26 @@ def terminos_condiciones(request):
 
 
 def categoria_detail(request, slug):
-    categoria = get_object_or_404(Categoria, slug=slug)
+    categoria = next((c for c in get_categorias_all_cached() if c.slug == slug), None)
+    if categoria is None:
+        categoria = get_object_or_404(Categoria, slug=slug)
     orden = request.GET.get('orden', '')
 
-    productos = Producto.objects.filter(
-        categoria=categoria,
-        disponible=True
-    )
-    productos = aplicar_ordenamiento(productos, orden)
+    catalogo = get_catalogo_disponible_cached()
+    productos = [p for p in catalogo if p.categoria_id == categoria.id]
+    productos = _ordenar_productos_en_memoria(productos, orden)
 
     return render(request, "categoria.html", {
         "categoria": categoria,
         "productos": productos,
-        "orden_actual": orden
+        "orden_actual": orden,
     })
+
+
+def quitar_tildes(s):
+    if not s:
+        return ""
+    return ''.join(c for c in unicodedata.normalize('NFD', str(s)) if unicodedata.category(c) != 'Mn')
 
 
 @require_GET
@@ -76,12 +115,19 @@ def api_buscar_productos(request):
     q = request.GET.get('q', '').strip()
     if len(q) < 2:
         return JsonResponse({'productos': []})
-    
-    productos = Producto.objects.filter(
-        models.Q(nombre__icontains=q) | models.Q(descripcion__icontains=q),
-        disponible=True
-    )[:6]
-    
+
+    q_low = q.lower()
+    q_norm = quitar_tildes(q_low)
+    catalogo = get_catalogo_disponible_cached()
+
+    productos = []
+    for p in catalogo:
+        texto = f"{p.nombre or ''} {p.descripcion or ''}".lower()
+        if q_low in texto or (q_norm and q_norm in quitar_tildes(texto)):
+            productos.append(p)
+            if len(productos) >= 6:
+                break
+
     data = []
     for p in productos:
         data.append({
@@ -97,17 +143,47 @@ def api_buscar_productos(request):
     return JsonResponse({'productos': data})
 
 
+def _obtener_producto_por_slug_o_id(slug=None, prod_id=None):
+    catalogo = get_catalogo_disponible_cached()
+    if slug is not None:
+        encontrado = next((p for p in catalogo if p.slug == slug), None)
+        if encontrado is not None:
+            return encontrado
+        return get_object_or_404(
+            Producto.objects.select_related('categoria').prefetch_related('imagenes_adicionales'),
+            slug=slug,
+        )
+    if prod_id is not None:
+        encontrado = next((p for p in catalogo if p.id == int(prod_id)), None)
+        if encontrado is not None:
+            return encontrado
+        return get_object_or_404(
+            Producto.objects.select_related('categoria').prefetch_related('imagenes_adicionales'),
+            id=prod_id,
+        )
+    return None
+
+
 def producto_detail(request, slug=None, id=None):
     if slug:
         if slug.isdigit():
-            producto = Producto.objects.filter(id=int(slug)).first()
+            target_id = int(slug)
+            producto = next((p for p in get_catalogo_disponible_cached() if p.id == target_id), None)
+            if producto is None:
+                producto = (
+                    Producto.objects.select_related('categoria')
+                    .prefetch_related('imagenes_adicionales')
+                    .filter(id=target_id)
+                    .first()
+                )
             if producto:
                 if producto.slug and producto.slug != slug:
                     return redirect(producto.get_absolute_url(), permanent=True)
+                _registrar_vista_producto_si_humano(request, producto.id)
                 return render(request, "producto_detail.html", {"producto": producto})
-        producto = get_object_or_404(Producto, slug=slug)
+        producto = _obtener_producto_por_slug_o_id(slug=slug)
     elif id:
-        producto = get_object_or_404(Producto, id=id)
+        producto = _obtener_producto_por_slug_o_id(prod_id=id)
         if producto.slug:
             return redirect(producto.get_absolute_url(), permanent=True)
     else:
@@ -116,10 +192,7 @@ def producto_detail(request, slug=None, id=None):
     resenas = producto.resenas.filter(aprobado=True)
     resena_form = ResenaForm()
 
-    from django.utils import timezone
-    hoy = timezone.localdate()
-    metrica_prod, created = MetricaProducto.objects.get_or_create(producto=producto, fecha=hoy)
-    MetricaProducto.objects.filter(id=metrica_prod.id).update(vistas=models.F('vistas') + 1)
+    _registrar_vista_producto_si_humano(request, producto.id)
 
     return render(request, "producto_detail.html", {
         "producto": producto,
@@ -129,14 +202,11 @@ def producto_detail(request, slug=None, id=None):
 
 
 def producto_detail_by_id(request, id):
-    producto = get_object_or_404(Producto, id=id)
+    producto = _obtener_producto_por_slug_o_id(prod_id=id)
     if producto.slug:
         return redirect(producto.get_absolute_url(), permanent=True)
-        
-    from django.utils import timezone
-    hoy = timezone.localdate()
-    metrica_prod, created = MetricaProducto.objects.get_or_create(producto=producto, fecha=hoy)
-    MetricaProducto.objects.filter(id=metrica_prod.id).update(vistas=models.F('vistas') + 1)
+
+    _registrar_vista_producto_si_humano(request, producto.id)
 
     return render(request, "producto_detail.html", {
         "producto": producto
@@ -144,32 +214,32 @@ def producto_detail_by_id(request, id):
 
 
 def blog_list(request):
-    posts_list = BlogPost.objects.filter(publicado=True)
+    posts_list = get_blog_publicados_cached()
     paginator = Paginator(posts_list, 6)
     page_number = request.GET.get('page')
     page_obj = paginator.get_page(page_number)
     return render(request, "blog/blog_list.html", {"page_obj": page_obj})
 
 
-def quitar_tildes(s):
-    if not s:
-        return ""
-    return ''.join(c for c in unicodedata.normalize('NFD', str(s)) if unicodedata.category(c) != 'Mn')
-
-
 def blog_detail(request, slug):
-    post = get_object_or_404(BlogPost, slug=slug, publicado=True)
-    otros_posts = BlogPost.objects.filter(publicado=True).exclude(id=post.id)[:3]
-    
-    # Búsqueda inteligente de productos relacionados por palabras clave en título, resumen y contenido completo
+    posts_pub = get_blog_publicados_cached()
+    post = next((b for b in posts_pub if b.slug == slug), None)
+    if post is None:
+        post = get_object_or_404(BlogPost, slug=slug, publicado=True)
+    otros_posts = [b for b in posts_pub if b.id != post.id][:3]
+
+    # Búsqueda en memoria de productos relacionados por palabras clave (0 consultas SQL)
     contenido_limpio = strip_tags(post.contenido or '')
     texto_completo = f"{post.titulo} {post.resumen or ''} {contenido_limpio}".lower()
-    
-    stop_words = {'para', 'como', 'esta', 'este', 'entre', 'sobre', 'desde', 'hasta', 'nuestra', 'nuestro', 'chile', 'artesanal', 'con', 'del', 'los', 'las', 'que', 'por', 'una', 'uno', 'unos', 'unas', 'donde', 'pero', 'mas', 'menos', 'cada', 'todo', 'todos', 'toda', 'todas', 'tambien', 'estos', 'estas', 'este', 'esta'}
-    
+
+    stop_words = {
+        'para', 'como', 'esta', 'este', 'entre', 'sobre', 'desde', 'hasta', 'nuestra', 'nuestro',
+        'chile', 'artesanal', 'con', 'del', 'los', 'las', 'que', 'por', 'una', 'uno', 'unos', 'unas',
+        'donde', 'pero', 'mas', 'menos', 'cada', 'todo', 'todos', 'toda', 'todas', 'tambien', 'estos', 'estas',
+    }
+
     palabras_raw = [p.strip('.,;:!?()""\'«»-') for p in texto_completo.split() if len(p.strip('.,;:!?()""\'«»-')) > 3]
-    
-    # Colección de palabras clave en original y sin tildes
+
     palabras_clave = set()
     for p in palabras_raw:
         if p not in stop_words:
@@ -178,29 +248,27 @@ def blog_detail(request, slug):
             if p_sin_tilde and p_sin_tilde not in stop_words:
                 palabras_clave.add(p_sin_tilde)
 
+    catalogo = get_catalogo_disponible_cached()
     productos_relacionados = []
-    if palabras_clave:
-        q_obj = models.Q()
-        for palabra in palabras_clave:
-            q_obj |= (
-                models.Q(nombre__icontains=palabra) |
-                models.Q(descripcion__icontains=palabra) |
-                models.Q(categoria__nombre__icontains=palabra) |
-                models.Q(especie_nombre_comun__icontains=palabra) |
-                models.Q(especie_nombre_cientifico__icontains=palabra) |
-                models.Q(especie_habitat__icontains=palabra) |
-                models.Q(especie_dato_curioso__icontains=palabra)
+    if palabras_clave and catalogo:
+        for prod in catalogo:
+            cat_nombre = prod.categoria.nombre if prod.categoria_id and prod.categoria else ''
+            haystack = quitar_tildes(
+                f"{prod.nombre or ''} {prod.descripcion or ''} {cat_nombre} "
+                f"{prod.especie_nombre_comun or ''} {prod.especie_nombre_cientifico or ''} "
+                f"{prod.especie_habitat or ''} {prod.especie_dato_curioso or ''}".lower()
             )
-        
-        productos_coincidentes = list(Producto.objects.filter(disponible=True).filter(q_obj).distinct()[:4])
-        productos_relacionados.extend(productos_coincidentes)
+            if any(kw in haystack for kw in palabras_clave):
+                productos_relacionados.append(prod)
+                if len(productos_relacionados) >= 4:
+                    break
 
-    # Si hay menos de 4 productos relacionados, completar con productos al azar sin repetir
-    if len(productos_relacionados) < 4:
-        ids_existentes = [p.id for p in productos_relacionados]
+    if len(productos_relacionados) < 4 and catalogo:
+        ids_existentes = {p.id for p in productos_relacionados}
+        restantes = [p for p in catalogo if p.id not in ids_existentes]
         faltantes = 4 - len(productos_relacionados)
-        productos_azar = list(Producto.objects.filter(disponible=True).exclude(id__in=ids_existentes).order_by('?')[:faltantes])
-        productos_relacionados.extend(productos_azar)
+        if restantes:
+            productos_relacionados.extend(random.sample(restantes, min(faltantes, len(restantes))))
 
     return render(request, "blog/blog_detail.html", {
         "post": post,
@@ -293,11 +361,11 @@ def agregar_resena(request, producto_id):
 
 @require_GET
 def api_destacados_random(request):
-    import random
     badges_pool = ['✨ Recomendado', '🔥 Tendencia', '🌟 Selección Rara', '🌿 Favorito', '🎨 Arte Local', '🦉 Novedad Rara', '💖 Destacado', '⭐ Recomendación']
     random.shuffle(badges_pool)
-    productos = Producto.objects.filter(disponible=True).order_by('?')[:8]
-    
+    catalogo = get_catalogo_disponible_cached()
+    productos = random.sample(catalogo, min(8, len(catalogo))) if catalogo else []
+
     data = []
     for idx, p in enumerate(productos):
         data.append({

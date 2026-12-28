@@ -20,6 +20,8 @@ class ProductoForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        if 'tamano_envio' in self.fields:
+            self.fields['tamano_envio'].required = False
         if not self.instance.pk and self.initial.get('stock') is None:
             self.initial['stock'] = 1
         if self.instance.pk:
@@ -50,6 +52,9 @@ class ProductoForm(forms.ModelForm):
             'especie_estado_conservacion': 'Estado de Conservación',
             'especie_dato_curioso': 'Dato Curioso / Reseña Educativa',
         }
+
+    def clean_tamano_envio(self):
+        return self.cleaned_data.get('tamano_envio') or 'AUTO'
 
     def clean_precio(self):
         data = self.cleaned_data.get('precio')

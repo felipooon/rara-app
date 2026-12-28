@@ -18,6 +18,7 @@ from ..utils import generar_excel_catalogo_pos, generar_html_codigos_barra
 from ..utils_email import enviar_correo_confirmacion_compra
 from ..plantillas_descripcion import listar_plantillas_para_panel, seleccionar_plantilla_key
 from ..comunas_chile import actualizar_puntos_desde_api, cargar_puntos_lista, obtener_fecha_puntos, ORIGEN_TIENDA_COMUNA
+from ..neon_cache import flush_analytics_buffer
 from .juegos_api import _rango_mes_actual_y_anterior
 
 
@@ -27,6 +28,7 @@ class CustomLoginView(LoginView):
 
 @staff_member_required(login_url='login')
 def panel_home(request):
+    flush_analytics_buffer(quiet=True)
     ahora = timezone.now()
     inicio_mes = ahora.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 

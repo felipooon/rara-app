@@ -22,8 +22,31 @@ from django.conf.urls.static import static
 from django.contrib.auth import views as auth_views
 
 from django.contrib.sitemaps.views import sitemap
-from django.views.generic import TemplateView
+from django.http import HttpResponse
 from tienda.sitemaps import ProductoViewSitemap, CategoriaViewSitemap, StaticViewSitemap, BlogPostViewSitemap
+
+ROBOTS_TXT_CONTENT = (
+    "User-agent: *\n"
+    "Allow: /\n"
+    "Disallow: /panel/\n"
+    "Disallow: /carrito/\n"
+    "Disallow: /checkout/\n"
+    "Disallow: /evaluar-compra/\n"
+    "Disallow: /evaluar-producto/\n"
+    "Disallow: /api/\n\n"
+    "Sitemap: https://www.raratienda.cl/sitemap.xml\n"
+)
+
+
+def robots_txt_view(request):
+    """Respuesta estática en memoria (0 plantillas, 0 context_processors, 0 consultas SQL a Neon)."""
+    return HttpResponse(ROBOTS_TXT_CONTENT, content_type="text/plain; charset=utf-8")
+
+
+def healthz_view(request):
+    """Healthcheck liviano sin tocar PostgreSQL (ideal para Render / UptimeRobot sin despertar Neon)."""
+    return HttpResponse("ok", content_type="text/plain; charset=utf-8")
+
 
 sitemaps = {
     'productos': ProductoViewSitemap,
@@ -33,8 +56,9 @@ sitemaps = {
 }
 
 urlpatterns = [
+    path('healthz/', healthz_view, name='healthz'),
     path('sitemap.xml', sitemap, {'sitemaps': sitemaps}, name='django.contrib.sitemaps.views.sitemap'),
-    path('robots.txt', TemplateView.as_view(template_name="robots.txt", content_type="text/plain")),
+    path('robots.txt', robots_txt_view, name='robots_txt'),
     path('phytotoma-rara/', admin.site.urls),
     path('planificador/', include('planificador.urls')),
     path('', include('tienda.urls')),

@@ -1,12 +1,29 @@
 from django.utils import timezone
-from django.db.models import F
-from .models import MetricaDiaria
+
+from .neon_cache import is_crawler_user_agent, record_daily_visit_buffered
 
 try:
     from crawlerdetect import CrawlerDetect
+
     crawler_detector = CrawlerDetect()
 except ImportError:
     crawler_detector = None
+
+IGNORED_PATH_PREFIXES = (
+    '/admin/',
+    '/phytotoma-rara/',
+    '/static/',
+    '/media/',
+    '/panel/',
+    '/api/',
+    '/planificador/api/',
+    '/webhook/',
+    '/healthz',
+    '/robots.txt',
+    '/sitemap.xml',
+    '/favicon.ico',
+)
+
 
 class AnaliticasMiddleware:
     def __init__(self, get_response):
@@ -14,31 +31,29 @@ class AnaliticasMiddleware:
 
     def __call__(self, request):
         response = self.get_response(request)
-        
-        # Solo registrar rutas públicas (ignorar admin, estáticos, media, panel)
-        if request.path.startswith('/admin/') or request.path.startswith('/static/') or request.path.startswith('/media/') or request.path.startswith('/panel/'):
+
+        # Ignorar métodos sin cuerpo (HEAD/OPTIONS) y rutas técnicas, paneles, APIs o tiles de mapas
+        if request.method not in ('GET', 'POST'):
             return response
-            
-        # Si no es una respuesta exitosa, no contamos
+
+        path = request.path
+        if any(path.startswith(prefix) for prefix in IGNORED_PATH_PREFIXES):
+            return response
+
         if response.status_code not in (200, 301, 302):
             return response
 
         user_agent = request.META.get('HTTP_USER_AGENT', '')
-        
-        # 1. Detección avanzada de bots con base de datos amplia de User-Agents
-        es_bot = crawler_detector.isCrawler(user_agent) if crawler_detector else ('bot' in user_agent.lower() or 'spider' in user_agent.lower())
-        
+        es_bot = is_crawler_user_agent(user_agent, detector=crawler_detector)
         hoy = timezone.localdate()
-        metrica, created = MetricaDiaria.objects.get_or_create(fecha=hoy)
-        
+
         if es_bot:
-            MetricaDiaria.objects.filter(id=metrica.id).update(visitas_bots=F('visitas_bots') + 1)
+            # Acumula en RAM sin despertar jamás Neon PostgreSQL durante visitas de bots
+            record_daily_visit_buffered(hoy, is_bot=True, allow_periodic_flush=False)
         else:
-            # 2. Visitantes humanos únicos por día mediante cookie
             cookie_key = f'v_h_{hoy.strftime("%Y%m%d")}'
             if not request.COOKIES.get(cookie_key):
-                MetricaDiaria.objects.filter(id=metrica.id).update(visitas_humanos=F('visitas_humanos') + 1)
+                record_daily_visit_buffered(hoy, is_bot=False, allow_periodic_flush=True)
                 response.set_cookie(cookie_key, '1', max_age=86400, httponly=True, samesite='Lax')
-            
-        return response
 
+        return response

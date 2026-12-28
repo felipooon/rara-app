@@ -11,7 +11,8 @@ from django.core.validators import validate_email
 from django.core.exceptions import ValidationError
 from django.conf import settings
 from django.utils import timezone
-from ..models import PuntajeJuego, ConfiguracionSitio
+from ..models import PuntajeJuego
+from ..neon_cache import KEY_RANKING_PREFIX, get_config_sitio_cached
 
 MESES_ES = {
     1: "Enero", 2: "Febrero", 3: "Marzo", 4: "Abril",
@@ -252,31 +253,39 @@ def api_ranking_juego(request):
         return JsonResponse({"ok": False, "error": "Juego no válido"}, status=400)
 
     rango = _rango_mes_actual_y_anterior()
-    ranking = _serializar_ranking(juego_slug, rango["inicio_mes_actual"], rango["inicio_mes_siguiente"], limite=10)
-    total = PuntajeJuego.objects.filter(
-        juego=juego_slug,
-        fecha_registro__gte=rango["inicio_mes_actual"],
-        fecha_registro__lt=rango["inicio_mes_siguiente"],
-    ).count()
-    campeon_anterior = _obtener_campeon_anterior(
-        juego_slug,
-        rango["inicio_mes_anterior"],
-        rango["inicio_mes_actual"],
-        rango["mes_anterior_nombre"],
-    )
+    cache_key = f"{KEY_RANKING_PREFIX}{juego_slug}"
+    base_data = cache.get(cache_key)
 
-    config = ConfiguracionSitio.get_solo()
-    es_juego_premio = (config.juego_premio_mes == juego_slug)
+    if not base_data or base_data.get("mes_actual") != rango["mes_actual_nombre"]:
+        ranking = _serializar_ranking(juego_slug, rango["inicio_mes_actual"], rango["inicio_mes_siguiente"], limite=10)
+        total = PuntajeJuego.objects.filter(
+            juego=juego_slug,
+            fecha_registro__gte=rango["inicio_mes_actual"],
+            fecha_registro__lt=rango["inicio_mes_siguiente"],
+        ).count()
+        campeon_anterior = _obtener_campeon_anterior(
+            juego_slug,
+            rango["inicio_mes_anterior"],
+            rango["inicio_mes_actual"],
+            rango["mes_anterior_nombre"],
+        )
+        base_data = {
+            "mes_actual": rango["mes_actual_nombre"],
+            "total_registros": total,
+            "ranking": ranking,
+            "campeon_anterior": campeon_anterior,
+        }
+        cache.set(cache_key, base_data, 600)
+
+    config = get_config_sitio_cached()
+    es_juego_premio = bool(config and config.juego_premio_mes == juego_slug)
 
     return JsonResponse({
         "ok": True,
         "juego": juego_slug,
-        "mes_actual": rango["mes_actual_nombre"],
-        "total_registros": total,
-        "ranking": ranking,
-        "campeon_anterior": campeon_anterior,
+        **base_data,
         "es_juego_premio": es_juego_premio,
-        "texto_premio": config.texto_premio_mes if es_juego_premio else "",
+        "texto_premio": (config.texto_premio_mes if config and es_juego_premio else ""),
     })
 
 

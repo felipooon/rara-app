@@ -8,16 +8,12 @@ class Carrito:
 
     def __init__(self, request):
         """
-        Inicializa el carrito pidiéndole a Django la sesión actual del usuario.
+        Inicializa el carrito leyendo la sesión actual sin mutarla si está vacía,
+        evitando escrituras en django_session (Neon) en cada visita anónima o de bots.
         """
         self.session = request.session
         carrito = self.session.get('carrito')
-        
-        # Si el usuario no tiene un carrito en esta sesión, le creamos uno vacío
-        if not carrito:
-            carrito = self.session['carrito'] = {}
-            
-        self.carrito = carrito
+        self.carrito = carrito if isinstance(carrito, dict) else {}
         self._productos_cache = None
         self._pack_info_cache = None
 
@@ -100,8 +96,11 @@ class Carrito:
         """
         Vacía el carrito completo (ideal para después de un pago exitoso).
         """
-        self.session['carrito'] = {}
-        self.guardar()
+        self.carrito = {}
+        if 'carrito' in self.session:
+            del self.session['carrito']
+            self.session.modified = True
+        self._invalidar_cache()
 
     def _invalidar_cache(self):
         self._productos_cache = None
@@ -122,9 +121,13 @@ class Carrito:
 
     def guardar(self):
         """
-        Le avisa a Django que la sesión fue modificada y debe guardarse.
+        Persiste el carrito en la sesión únicamente cuando sufre cambios reales.
         """
         self._invalidar_cache()
+        if self.carrito:
+            self.session['carrito'] = self.carrito
+        elif 'carrito' in self.session:
+            del self.session['carrito']
         self.session.modified = True
 
     def get_total_bruto(self):

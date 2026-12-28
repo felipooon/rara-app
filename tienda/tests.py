@@ -591,5 +591,156 @@ class BlueExpressIntegrationTests(TestCase):
         self.assertContains(resp, "Actualizar Puntos")
 
 
+class NeonQuotaOptimizationTests(TestCase):
+    def setUp(self):
+        from django.core.cache import cache
+        from .models import BlogPost, PuntajeJuego
+        from .neon_cache import clear_analytics_buffer
+
+        cache.clear()
+        clear_analytics_buffer()
+
+        self.categoria = Categoria.objects.create(nombre="Calcetines", slug="calcetines")
+        self.producto = Producto.objects.create(
+            categoria=self.categoria,
+            nombre="Calcetín Chucao",
+            slug="calcetin-chucao",
+            descripcion="Calcetines ilustrados de aves nativas del sur de Chile",
+            precio=6990,
+            stock=12,
+            disponible=True,
+        )
+        self.post = BlogPost.objects.create(
+            titulo="Guía del Chucao en Bosques Templados",
+            slug="guia-chucao-bosques",
+            resumen="Descubre al chucao en el sur",
+            contenido="El chucao habita el sotobosque húmedo.",
+            publicado=True,
+        )
+        PuntajeJuego.objects.create(
+            juego="memorice",
+            nombre="Pajarera Sur",
+            email="sur@ejemplo.cl",
+            puntaje=1200,
+            detalle="12 pares en 45s",
+        )
+
+    def tearDown(self):
+        from django.core.cache import cache
+        from .neon_cache import clear_analytics_buffer
+
+        clear_analytics_buffer()
+        cache.clear()
+
+    def test_robots_y_healthz_cero_queries_y_cero_sesiones(self):
+        from django.contrib.sessions.models import Session
+
+        Session.objects.all().delete()
+        with self.assertNumQueries(0):
+            r_robots = self.client.get('/robots.txt')
+            r_health = self.client.get('/healthz/')
+
+        self.assertEqual(r_robots.status_code, 200)
+        self.assertIn("Sitemap:", r_robots.content.decode('utf-8'))
+        self.assertEqual(r_health.status_code, 200)
+        self.assertEqual(r_health.content, b"ok")
+        self.assertEqual(Session.objects.count(), 0)
+
+    def test_navegacion_anonima_y_bots_cero_queries_y_cero_sesiones(self):
+        from django.contrib.sessions.models import Session
+        from django.test import Client
+
+        Session.objects.all().delete()
+
+        # Calentamiento inicial de caché en RAM
+        self.assertEqual(self.client.get('/').status_code, 200)
+        self.assertEqual(self.client.get('/api/juegos/ranking/?juego=memorice').status_code, 200)
+        self.assertEqual(self.client.get('/sitemap.xml').status_code, 200)
+        self.assertEqual(Session.objects.count(), 0)
+
+        # Visitantes humanos nuevos y bots no deben ejecutar ni 1 sola consulta SQL ni crear filas en django_session
+        human_client = Client()
+        bot_client = Client(HTTP_USER_AGENT='Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)')
+
+        with self.assertNumQueries(0):
+            self.assertEqual(human_client.get('/').status_code, 200)
+            self.assertEqual(bot_client.get('/').status_code, 200)
+            self.assertEqual(human_client.get(f'/categoria/{self.categoria.slug}/').status_code, 200)
+            self.assertEqual(human_client.get(self.producto.get_absolute_url()).status_code, 200)
+            self.assertEqual(bot_client.get(self.producto.get_absolute_url()).status_code, 200)
+            self.assertEqual(human_client.get('/blog/').status_code, 200)
+            self.assertEqual(human_client.get(self.post.get_absolute_url()).status_code, 200)
+            self.assertEqual(human_client.get('/juegos/memorice/').status_code, 200)
+            self.assertEqual(human_client.get('/api/destacados-random/').status_code, 200)
+            self.assertEqual(human_client.get('/api/buscar-productos/?q=Chucao').status_code, 200)
+            self.assertEqual(human_client.get('/api/juegos/ranking/?juego=memorice').status_code, 200)
+            self.assertEqual(bot_client.get('/sitemap.xml').status_code, 200)
+
+        self.assertEqual(Session.objects.count(), 0)
+
+    def test_buffer_analiticas_acumula_en_ram_y_vuelca_en_lote(self):
+        from django.test import Client
+        from .models import MetricaDiaria, MetricaProducto
+        from .neon_cache import clear_analytics_buffer, flush_analytics_buffer
+
+        MetricaDiaria.objects.all().delete()
+        MetricaProducto.objects.all().delete()
+        clear_analytics_buffer()
+
+        bot_client = Client(HTTP_USER_AGENT='Googlebot/2.1')
+        uptime_client = Client(HTTP_USER_AGENT='UptimeRobot/2.0')
+        human_client = Client(HTTP_USER_AGENT='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125.0')
+
+        # Bots en rutas públicas y técnicas no deben escribir en BD
+        bot_client.get('/')
+        bot_client.get(self.producto.get_absolute_url())
+        uptime_client.get('/healthz/')
+        bot_client.get('/robots.txt')
+        self.assertEqual(MetricaDiaria.objects.count(), 0)
+        self.assertEqual(MetricaProducto.objects.count(), 0)
+
+        # Humano navega inicio y ve 2 veces el producto (queda en buffer RAM hasta flush)
+        human_client.get('/')
+        human_client.get(self.producto.get_absolute_url())
+        human_client.get(self.producto.get_absolute_url())
+        self.assertEqual(MetricaDiaria.objects.count(), 0)
+        self.assertEqual(MetricaProducto.objects.count(), 0)
+
+        # Volcado en lote persiste conteos exactos (bots no inflan vistas de producto; cookie deduplica visita diaria humana)
+        self.assertTrue(flush_analytics_buffer())
+        metrica_dia = MetricaDiaria.objects.get()
+        self.assertEqual(metrica_dia.visitas_bots, 2)
+        self.assertEqual(metrica_dia.visitas_humanos, 1)
+
+        metrica_prod = MetricaProducto.objects.get(producto=self.producto)
+        self.assertEqual(metrica_prod.vistas, 2)
+
+    def test_invalidacion_instantanea_cache_al_editar_producto_o_puntaje(self):
+        from .models import PuntajeJuego
+
+        resp_inicial = self.client.get('/')
+        self.assertContains(resp_inicial, "Calcetín Chucao")
+
+        self.producto.nombre = "Calcetín Martín Pescador"
+        self.producto.save()
+
+        resp_actualizada = self.client.get('/')
+        self.assertContains(resp_actualizada, "Calcetín Martín Pescador")
+
+        r1 = self.client.get('/api/juegos/ranking/?juego=memorice').json()
+        self.assertEqual(r1['ranking'][0]['puntaje'], 1200)
+
+        PuntajeJuego.objects.create(
+            juego="memorice",
+            nombre="Campeona Austral",
+            email="austral@ejemplo.cl",
+            puntaje=2500,
+            detalle="12 pares en 25s",
+        )
+        r2 = self.client.get('/api/juegos/ranking/?juego=memorice').json()
+        self.assertEqual(r2['ranking'][0]['puntaje'], 2500)
+        self.assertEqual(r2['ranking'][0]['nombre'], "Campeona Austral")
+
+
 
 

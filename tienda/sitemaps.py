@@ -1,27 +1,35 @@
 from django.contrib.sitemaps import Sitemap
 from django.urls import reverse
-from .models import Producto, Categoria, BlogPost
+from .neon_cache import (
+    get_blog_publicados_cached,
+    get_catalogo_disponible_cached,
+    get_categorias_all_cached,
+)
+
 
 class ProductoViewSitemap(Sitemap):
     changefreq = 'weekly'
     priority = 0.9
 
     def items(self):
-        return Producto.objects.filter(disponible=True)
+        return get_catalogo_disponible_cached()
+
 
 class CategoriaViewSitemap(Sitemap):
     changefreq = 'weekly'
     priority = 0.8
 
     def items(self):
-        return Categoria.objects.all()
+        return get_categorias_all_cached()
+
 
 class BlogPostViewSitemap(Sitemap):
     changefreq = 'weekly'
     priority = 0.8
 
     def items(self):
-        return BlogPost.objects.filter(publicado=True)
+        return get_blog_publicados_cached()
+
 
 class StaticViewSitemap(Sitemap):
     priority = 0.7
